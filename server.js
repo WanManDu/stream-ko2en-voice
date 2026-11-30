@@ -1,5 +1,5 @@
 // stream-ko2en-voice
-// 한국어 입력 → Claude 번역(구어체 영어) → ElevenLabs TTS → OBS 자막/음성
+// 한국어 입력(키보드·마이크) → Claude 번역(구어체 영어) → ElevenLabs TTS → OBS 자막/음성
 // 외부 패키지 없이 Node.js(18 이상) 기본 기능만 사용한다.
 
 'use strict';
@@ -43,6 +43,7 @@ const DEFAULTS = {
   claudeModel: env.CLAUDE_MODEL || 'claude-haiku-5-5',
   voiceId: env.ELEVENLABS_VOICE_ID || 'JBFqnCBsd6RMkjVDRZzb',
   ttsModel: env.ELEVENLABS_MODEL || 'eleven_flash_v2_5',
+  sttModel: env.ELEVENLABS_STT_MODEL || 'scribe_v2',
   holdMs: Number(env.SUBTITLE_HOLD_MS) || 2500,
 };
 
@@ -180,6 +181,52 @@ function startTts(text) {
   return audio;
 }
 
+// ───────────────── 받아쓰기 (ElevenLabs Speech-to-Text, Scribe) ─────────────────
+async function transcribe(wavBuffer) {
+  const form = new FormData();
+  form.append('model_id', settings.sttModel);
+  form.append('language_code', 'ko');
+  form.append('tag_audio_events', 'false');
+  form.append('timestamps_granularity', 'none');
+  form.append('file', new Blob([wavBuffer], { type: 'audio/wav' }), 'speech.wav');
+
+  const res = await fetch('https://api.elevenlabs.io/v1/speech-to-text', {
+    method: 'POST',
+    headers: { 'xi-api-key': ELEVENLABS_API_KEY },
+    body: form,
+  });
+  if (!res.ok) {
+    const detail = await res.text().catch(() => '');
+    throw new Error(`받아쓰기 API 오류 ${res.status}: ${redact(detail).slice(0, 200)}`);
+  }
+  const data = await res.json();
+  return String(data.text || '').trim();
+}
+
+// 생활소음·추임새로 엉뚱한 문장이 나가지 않게 거른다
+const FILLERS = new Set([
+  '음', '으음', '음음', '어', '어어', '아', '아아', '에', '으', '흠', '흐음', '엄', '험', '허',
+  '응', '네', '예', '아니', '그', '저', '뭐', '오', '와', '헐', '휴', '하', '쯧', '아이', '에이', '어우', '아우',
+]);
+function cleanTranscript(raw) {
+  // (웃음) [음악] 같은 소리 태그와 앞뒤 공백 제거
+  return String(raw).replace(/[\(\[\{（【][^\)\]\}）】]*[\)\]\}）】]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+function rejectReason(text) {
+  const core = text.replace(/[\s.,!?~…·'"“”‘’\-]/g, '');
+  if (!core) return '인식된 말 없음';
+  const hangul = (core.match(/[가-힣]/g) || []).length;
+  const letters = (core.match(/[가-힣A-Za-z0-9]/g) || []).length;
+  if (letters < 3) return '너무 짧음';
+  if (hangul === 0) return '한국어가 아님';
+  // "음 음 어" 처럼 추임새로만 이뤄진 경우
+  const words = text.replace(/[.,!?~…·]/g, ' ').split(/\s+/).filter(Boolean);
+  if (words.length && words.every((w) => FILLERS.has(w))) return '추임새만 있음';
+  // 같은 글자 반복 ("아아아아")
+  if (/^(.)\1+$/.test(core)) return '의미 없는 반복';
+  return null;
+}
+
 // ───────────────── 실시간 알림 (Server-Sent Events) ─────────────────
 const clients = { overlay: new Set(), control: new Set() };
 function broadcast(role, event, data) {
@@ -191,7 +238,21 @@ setInterval(() => {
 }, 20000);
 
 function publicHistory() {
-  return history.map(({ id, ko, en, createdAt }) => ({ id, ko, en, createdAt }));
+  return history.map(({ id, ko, en, source, createdAt }) => ({ id, ko, en, source, createdAt }));
+}
+
+// 한국어 한 문장 → 번역 → 음성 선요청 → 자막 페이지로 전달 (키보드·마이크 공통)
+async function runPipeline(ko, source) {
+  const t0 = Date.now();
+  const en = await translate(ko);
+  const translateMs = Date.now() - t0;
+  const item = { id: crypto.randomUUID(), ko, en, source, createdAt: Date.now(), audio: startTts(en) };
+  history.unshift(item);
+  history.length = Math.min(history.length, MAX_HISTORY);
+  speak(item, { t0 });
+  broadcast('control', 'history', publicHistory());
+  log(`[${source === 'mic' ? '마이크' : '키보드'}] 번역 ${translateMs}ms | ${ko} → ${en}`);
+  return { item, translateMs };
 }
 
 function speak(item, timing) {
@@ -224,6 +285,24 @@ function readBody(req) {
         reject(new Error('JSON 형식이 아닙니다.'));
       }
     });
+    req.on('error', reject);
+  });
+}
+
+function readRaw(req, limit) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const parts = [];
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > limit) {
+        reject(new Error('음성 조각이 너무 깁니다.'));
+        req.destroy();
+        return;
+      }
+      parts.push(c);
+    });
+    req.on('end', () => resolve(Buffer.concat(parts)));
     req.on('error', reject);
   });
 }
@@ -290,18 +369,28 @@ const server = http.createServer(async (req, res) => {
       const missing = missingKeys();
       if (missing.length) return sendJson(res, 500, { error: `.env에 ${missing.join(', ')} 값이 없습니다.` });
 
-      const t0 = Date.now();
-      const en = await translate(ko);
-      const translateMs = Date.now() - t0;
+      const { item, translateMs } = await runPipeline(ko, 'keyboard');
+      return sendJson(res, 200, { id: item.id, en: item.en, translateMs, overlays: clients.overlay.size });
+    }
 
-      const item = { id: crypto.randomUUID(), ko, en, createdAt: Date.now(), audio: startTts(en) };
-      history.unshift(item);
-      history.length = Math.min(history.length, MAX_HISTORY);
+    // 마이크 한 문장 (조작 페이지가 침묵을 감지해 WAV로 보낸다)
+    if (req.method === 'POST' && p === '/api/stt') {
+      const missing = missingKeys();
+      if (missing.length) return sendJson(res, 500, { error: `.env에 ${missing.join(', ')} 값이 없습니다.` });
+      const wav = await readRaw(req, 5 * 1024 * 1024);
+      if (wav.length < 3200) return sendJson(res, 200, { skipped: true, reason: '소리가 너무 짧음' });
 
-      speak(item, { t0 });
-      broadcast('control', 'history', publicHistory());
-      log(`번역 ${translateMs}ms | ${ko} → ${en}`);
-      return sendJson(res, 200, { id: item.id, en, translateMs, overlays: clients.overlay.size });
+      const s0 = Date.now();
+      const raw = await transcribe(wav);
+      const sttMs = Date.now() - s0;
+      const ko = cleanTranscript(raw).slice(0, 500);
+      const reason = rejectReason(ko);
+      if (reason) {
+        log(`[마이크] 버림 (${reason}) ${sttMs}ms | ${ko || '-'}`);
+        return sendJson(res, 200, { skipped: true, reason, ko, sttMs });
+      }
+      const { item, translateMs } = await runPipeline(ko, 'mic');
+      return sendJson(res, 200, { id: item.id, ko, en: item.en, sttMs, translateMs, overlays: clients.overlay.size });
     }
 
     // 다시 읽기 (이미 받은 음성을 재사용해 크레딧을 아낀다)
@@ -318,8 +407,15 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && p === '/api/played') {
       const body = await readBody(req);
       const totalMs = Number(body.totalMs) || null;
-      broadcast('control', 'played', { id: body.id, totalMs });
+      broadcast('control', 'played', { id: body.id, totalMs, at: Date.now() });
       if (totalMs) log(`입력 → 음성 시작 ${totalMs}ms`);
+      return sendJson(res, 200, { ok: true });
+    }
+
+    // 음성 재생이 끝났음을 조작 페이지에 알림 (마이크가 TTS 소리를 다시 듣지 않게)
+    if (req.method === 'POST' && p === '/api/ended') {
+      const body = await readBody(req);
+      broadcast('control', 'ended', { id: body.id });
       return sendJson(res, 200, { ok: true });
     }
 
@@ -336,6 +432,7 @@ const server = http.createServer(async (req, res) => {
         const body = await readBody(req);
         if (typeof body.voiceId === 'string' && /^[A-Za-z0-9]{10,40}$/.test(body.voiceId.trim())) settings.voiceId = body.voiceId.trim();
         if (typeof body.ttsModel === 'string' && /^[a-z0-9_]{3,60}$/.test(body.ttsModel.trim())) settings.ttsModel = body.ttsModel.trim();
+        if (typeof body.sttModel === 'string' && /^[a-z0-9_]{3,60}$/.test(body.sttModel.trim())) settings.sttModel = body.sttModel.trim();
         if (typeof body.claudeModel === 'string' && /^[a-z0-9.\-]{3,80}$/.test(body.claudeModel.trim())) settings.claudeModel = body.claudeModel.trim();
         const hold = Number(body.holdMs);
         if (Number.isFinite(hold) && hold >= 0 && hold <= 30000) settings.holdMs = Math.round(hold);

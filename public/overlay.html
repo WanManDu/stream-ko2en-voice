@@ -33,6 +33,7 @@
   const audio = new Audio();
   audio.preload = 'auto';
   let current = null;   // { id, holdMs, t0, reported }
+  const queue = [];     // 말이 이어지면 끊지 않고 차례대로 읽는다
   let hideTimer = null;
   let safetyTimer = null;
 
@@ -57,8 +58,23 @@
         body: JSON.stringify({ id: current.id, totalMs: Date.now() - current.t0 }) }).catch(() => {});
     }
   });
-  audio.addEventListener('ended', () => { clearTimeout(safetyTimer); if (current) hideLater(current.holdMs); });
-  audio.addEventListener('error', () => { clearTimeout(safetyTimer); if (current) hideLater(current.holdMs + 3000); });
+  function finished(extraHold) {
+    clearTimeout(safetyTimer);
+    if (!current) return;
+    const done = current;
+    current = null;
+    fetch('/api/ended', { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: done.id }) }).catch(() => {});
+    if (queue.length) return say(queue.shift());
+    hideLater(done.holdMs + (extraHold || 0));
+  }
+  audio.addEventListener('ended', () => finished(0));
+  audio.addEventListener('error', () => finished(3000));
+
+  function enqueue(d) {
+    if (current) queue.push(d);
+    else say(d);
+  }
 
   function say(d) {
     current = { id: d.id, holdMs: d.holdMs, t0: d.t0, reported: false };
@@ -68,7 +84,6 @@
     const p = audio.play();
     if (p && p.catch) p.catch(() => {
       if (!window.obsstudio) unlock.style.display = 'block';
-      hideLater(d.holdMs + 4000);
     });
     // 음성이 끝났다는 신호가 오지 않을 때를 대비한 안전장치 (글자 수 기준)
     armSafety(d, 4000 + d.en.length * 90);
@@ -77,7 +92,7 @@
     clearTimeout(safetyTimer);
     safetyTimer = setTimeout(() => {
       if (current && current.id === d.id && !audio.paused && !audio.ended) return armSafety(d, 1000); // 아직 재생 중
-      hideLater(d.holdMs);
+      if (current && current.id === d.id) finished(0);
     }, ms);
   }
 
@@ -87,8 +102,8 @@
   });
 
   const es = new EventSource('/events?role=overlay');
-  es.addEventListener('say', (e) => say(JSON.parse(e.data)));
-  es.addEventListener('clear', () => { audio.pause(); hideLater(0); });
+  es.addEventListener('say', (e) => enqueue(JSON.parse(e.data)));
+  es.addEventListener('clear', () => { queue.length = 0; audio.pause(); finished(0); hideLater(0); });
 })();
 </script>
 </body>

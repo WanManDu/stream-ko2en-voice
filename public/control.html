@@ -61,6 +61,27 @@
     border: 1px solid var(--line); border-radius: 2px; }
   .actions { display: flex; gap: 8px; margin-top: 14px; }
   code { background: #0b0d0f; padding: 1px 6px; border: 1px solid var(--line); }
+  .mic { display: grid; grid-template-columns: auto 1fr; gap: 10px 14px; align-items: center;
+    margin-top: 18px; padding: 14px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+  #micBtn { min-width: 190px; font-weight: 700; }
+  #micBtn.on { background: var(--err); border-color: var(--err); color: #fff; }
+  .micstate { display: flex; align-items: center; gap: 12px; font-size: 14px; color: var(--dim); }
+  #micState b { color: var(--text); }
+  #micState.talk b { color: var(--accent); }
+  #micState.gate b { color: var(--warn); }
+  .meter { position: relative; width: 180px; height: 10px; background: #0b0d0f; border: 1px solid var(--line); }
+  #meterFill { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: var(--dim); }
+  #meterFill.talk { background: var(--accent); }
+  #meterThr { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--warn); left: 0; }
+  .micopts { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; font-size: 13px; color: var(--dim); }
+  .micopts select { font: inherit; color: var(--text); background: #0b0d0f; border: 1px solid var(--line); border-radius: 2px; padding: 4px 6px; max-width: 280px; }
+  #micTime { grid-column: 1 / -1; font-size: 14px; color: var(--text); min-height: 20px; }
+  #micTime .ok { color: var(--accent); font-weight: 700; }
+  #micTime .slow { color: var(--warn); font-weight: 700; }
+  #micLast { grid-column: 1 / -1; font-size: 13px; color: var(--dim); min-height: 20px; }
+  #micLast .ok { color: var(--accent); font-weight: 600; }
+  #micLast .slow { color: var(--warn); font-weight: 600; }
+  #history .src { font-size: 11px; color: var(--dim); border: 1px solid var(--line); padding: 0 4px; margin-right: 6px; }
 </style>
 </head>
 <body>
@@ -74,8 +95,23 @@
     <input id="ko" type="text" autocomplete="off" autofocus placeholder="한국어로 입력하고 Enter">
     <button id="sendBtn" class="primary" type="button">읽기</button>
   </div>
-  <p class="hint">Enter = 번역해서 읽기 · Esc = 화면 자막 지우기 · 자막 주소: <code id="ovUrl"></code></p>
+  <p class="hint">Enter = 번역해서 읽기 · Esc = 화면 자막 지우기 · F9 = 음성 입력 켜기/끄기 · 자막 주소: <code id="ovUrl"></code></p>
   <div id="status"></div>
+
+  <section class="mic">
+    <button id="micBtn" type="button">음성 입력 켜기 (F9)</button>
+    <div class="micstate">
+      <span id="micState">마이크 <b>꺼짐</b> · 듣지 않는 중</span>
+      <div class="meter" title="노란 선 = 말로 인식하는 기준"><div id="meterFill"></div><div id="meterThr"></div></div>
+    </div>
+    <div class="micopts">
+      <label>마이크 <select id="micDev"><option value="">기본 마이크</option></select></label>
+      <label>민감도 <input id="micSens" type="range" min="1" max="10" value="5"></label>
+      <label><input id="micGate" type="checkbox" checked> 영어 음성이 나오는 동안 마이크 멈춤 (스피커를 쓸 때 켜 두기)</label>
+    </div>
+    <div id="micLast"></div>
+    <div id="micTime"></div>
+  </section>
 
   <h2>최근 기록 (10개)</h2>
   <ul id="history"><li><span class="empty">아직 기록이 없습니다.</span></li></ul>
@@ -89,6 +125,8 @@
       <input id="ttsModel" type="text" spellcheck="false">
       <label for="claudeModel">번역 모델 (Claude)</label>
       <input id="claudeModel" type="text" spellcheck="false">
+      <label for="sttModel">받아쓰기 모델</label>
+      <input id="sttModel" type="text" spellcheck="false">
       <label for="holdMs">음성 끝난 뒤 자막 유지 (ms)</label>
       <input id="holdMs" type="number" min="0" max="30000" step="100">
     </div>
@@ -132,6 +170,7 @@
       const data = await post('/api/say', { text });
       ko.value = '';
       pending = { id: data.id, sentAt };
+      if (data.overlays) ttsBusy(data.id);
       const warn = data.overlays ? '' : ' · <span class="slow">OBS 자막 페이지가 연결돼 있지 않아 소리가 나지 않습니다</span>';
       setStatus('번역 ' + sec(data.translateMs) + ' · 음성 준비 중… <b>' + esc(data.en) + '</b>' + warn);
     } catch (e) {
@@ -140,6 +179,13 @@
       busy = false; ko.disabled = false; sendBtn.disabled = false; ko.focus();
     }
   }
+
+  // ── 영어 음성이 나오는 중인지 추적 (마이크가 스피커 소리를 다시 받아 적지 않게) ──
+  const busyIds = new Map();
+  function ttsBusy(id) { busyIds.set(id, setTimeout(() => busyIds.delete(id), 25000)); }
+  function ttsDone(id) { clearTimeout(busyIds.get(id)); busyIds.delete(id); lastTtsEnd = performance.now(); }
+  let lastTtsEnd = 0;
+  const isTtsBusy = () => busyIds.size > 0 || performance.now() - lastTtsEnd < 400;
 
   // 한글 조합 중 Enter(isComposing)는 무시해야 마지막 글자가 두 번 들어가지 않는다
   ko.addEventListener('keydown', (e) => {
@@ -152,7 +198,7 @@
     const ul = $('history');
     if (!list.length) { ul.innerHTML = '<li><span class="empty">아직 기록이 없습니다.</span></li>'; return; }
     ul.innerHTML = list.map((h) =>
-      '<li><div class="en">' + esc(h.en) + '</div>' +
+      '<li><div class="en"><span class="src">' + (h.source === 'mic' ? '마이크' : '키보드') + '</span>' + esc(h.en) + '</div>' +
       '<button type="button" data-id="' + esc(h.id) + '">다시 읽기</button>' +
       '<div class="ko">' + esc(h.ko) + ' <span class="meta">· ' + new Date(h.createdAt).toLocaleTimeString() + '</span></div></li>'
     ).join('');
@@ -162,6 +208,7 @@
     if (!btn) return;
     try {
       const r = await post('/api/replay', { id: btn.dataset.id });
+      if (r.overlays) ttsBusy(btn.dataset.id);
       setStatus(r.overlays ? '다시 읽는 중…' : '<span class="slow">OBS 자막 페이지가 연결돼 있지 않습니다</span>');
     } catch (err) { setStatus(esc(err.message), true); }
     ko.focus();
@@ -176,8 +223,10 @@
     $('conn').className = s.overlays ? '' : 'off';
     if (s.missingKeys && s.missingKeys.length) setStatus('.env에 ' + esc(s.missingKeys.join(', ')) + ' 값이 없습니다. README를 확인하세요.', true);
   });
+  es.addEventListener('ended', (e) => ttsDone(JSON.parse(e.data).id));
   es.addEventListener('played', (e) => {
     const d = JSON.parse(e.data);
+    micPlayed(d.id);
     if (pending && d.id === pending.id) {
       const total = performance.now() - pending.sentAt;
       const cls = total <= 3000 ? 'ok' : 'slow';
@@ -190,8 +239,218 @@
   });
   es.onerror = () => { $('conn').className = 'off'; };
 
+  // ───────────── 마이크 음성 입력 ─────────────
+  // 켜져 있을 때만 마이크를 연다. 끄면 장치를 완전히 놓아서 아예 듣지 않는다.
+  // 말이 끝난 뒤 0.7초 조용하면 한 문장으로 잘라 16kHz WAV로 서버에 보낸다.
+  const SILENCE_MS = 700, PREROLL_MS = 300, MIN_VOICED_MS = 300, MAX_UTTER_MS = 15000, TAIL_KEEP_MS = 200;
+  const micBtn = $('micBtn'), micState = $('micState'), micLast = $('micLast');
+  const meterFill = $('meterFill'), meterThr = $('meterThr');
+  const micDev = $('micDev'), micSens = $('micSens'), micGate = $('micGate');
+  const store = {
+    get(k, d) { try { const v = localStorage.getItem('ko2en.' + k); return v === null ? d : v; } catch { return d; } },
+    set(k, v) { try { localStorage.setItem('ko2en.' + k, v); } catch {} },
+  };
+  micSens.value = store.get('sens', '5');
+  micGate.checked = store.get('gate', '1') === '1';
+  micSens.addEventListener('input', () => store.set('sens', micSens.value));
+  micGate.addEventListener('change', () => store.set('gate', micGate.checked ? '1' : '0'));
+
+  let mic = null;            // { stream, ctx, node, src }
+  let micOn = false;
+  let st = null;             // 문장 감지 상태
+  let sendChain = Promise.resolve();
+  const micPending = new Map(); // id → { endAt, sttMs, translateMs }
+
+  const WORKLET = `class Tap extends AudioWorkletProcessor {
+    constructor(){ super(); this.buf = new Float32Array(1024); this.n = 0; }
+    process(inputs){ const ch = inputs[0] && inputs[0][0]; if (ch) { for (let i=0;i<ch.length;i++){ this.buf[this.n++] = ch[i];
+      if (this.n === this.buf.length){ this.port.postMessage(this.buf.slice(0)); this.n = 0; } } } return true; }
+  } registerProcessor('tap', Tap);`;
+
+  function setMicState(text, cls) { micState.className = cls || ''; micState.innerHTML = text; }
+
+  async function listDevices() {
+    try {
+      const devs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audioinput');
+      const saved = store.get('dev', '');
+      micDev.innerHTML = '<option value="">기본 마이크</option>' + devs.filter((d) => d.deviceId && d.deviceId !== 'default')
+        .map((d) => '<option value="' + esc(d.deviceId) + '">' + esc(d.label || '마이크') + '</option>').join('');
+      if ([...micDev.options].some((o) => o.value === saved)) micDev.value = saved;
+    } catch {}
+  }
+  micDev.addEventListener('change', async () => {
+    store.set('dev', micDev.value);
+    if (micOn) { await stopMic(); await startMic(); }
+  });
+
+  async function startMic() {
+    if (!navigator.mediaDevices || !window.AudioWorkletNode) {
+      micLast.textContent = '이 브라우저는 마이크 입력을 지원하지 않습니다. Chrome 또는 Edge를 써 주세요.';
+      return;
+    }
+    try {
+      const audio = { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+      if (micDev.value) audio.deviceId = { exact: micDev.value };
+      const stream = await navigator.mediaDevices.getUserMedia({ audio });
+      const ctx = new AudioContext();
+      const url = URL.createObjectURL(new Blob([WORKLET], { type: 'application/javascript' }));
+      await ctx.audioWorklet.addModule(url);
+      URL.revokeObjectURL(url);
+      const src = ctx.createMediaStreamSource(stream);
+      const node = new AudioWorkletNode(ctx, 'tap');
+      node.port.onmessage = (e) => onFrame(e.data, ctx.sampleRate);
+      src.connect(node); // 스피커로는 내보내지 않는다 (방송에 마이크가 섞이지 않음)
+      mic = { stream, ctx, node, src };
+      st = { mode: 'idle', pre: [], frames: [], voicedMs: 0, silentMs: 0, totalMs: 0, endAt: 0, hot: 0, floor: 0.004 };
+      micOn = true;
+      micBtn.textContent = '음성 입력 끄기 (F9)';
+      micBtn.classList.add('on');
+      setMicState('마이크 <b>듣는 중</b> · 한국어로 말하세요');
+      listDevices();
+    } catch (err) {
+      await stopMic();
+      micLast.textContent = err && err.name === 'NotAllowedError'
+        ? '마이크 권한이 거부됐습니다. 주소창 왼쪽 자물쇠 아이콘에서 마이크를 허용해 주세요.'
+        : '마이크를 열지 못했습니다: ' + (err && err.message ? err.message : err);
+    }
+  }
+
+  async function stopMic() {
+    micOn = false;
+    if (mic) {
+      try { mic.node.port.onmessage = null; mic.src.disconnect(); mic.node.disconnect(); } catch {}
+      mic.stream.getTracks().forEach((t) => t.stop());
+      try { await mic.ctx.close(); } catch {}
+    }
+    mic = null; st = null;
+    micBtn.textContent = '음성 입력 켜기 (F9)';
+    micBtn.classList.remove('on');
+    meterFill.style.width = '0'; meterFill.className = '';
+    setMicState('마이크 <b>꺼짐</b> · 듣지 않는 중');
+  }
+  const toggleMic = () => (micOn ? stopMic() : startMic());
+  micBtn.addEventListener('click', toggleMic);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'F9') { e.preventDefault(); if (!e.repeat) toggleMic(); }
+  });
+
+  function onFrame(frame, rate) {
+    if (!micOn || !st) return;
+    const ms = frame.length / rate * 1000;
+    let sum = 0;
+    for (let i = 0; i < frame.length; i++) sum += frame[i] * frame[i];
+    const rms = Math.sqrt(sum / frame.length);
+
+    // 민감도 1~10 → 기준 음량. 주변 소음(floor)이 크면 기준도 따라 올라간다.
+    const base = 0.05 * Math.pow(0.7, Number(micSens.value) - 1);
+    const thr = Math.max(base, st.floor * 3);
+    meterFill.style.width = Math.min(100, rms / 0.15 * 100) + '%';
+    meterThr.style.left = Math.min(100, thr / 0.15 * 100) + '%';
+
+    const gated = micGate.checked && isTtsBusy();
+    if (st.mode === 'idle') {
+      st.floor = st.floor * 0.98 + Math.min(rms, base) * 0.02;
+      if (gated) { st.pre = []; st.hot = 0; meterFill.className = ''; setMicState('마이크 <b>잠시 멈춤</b> · 영어 음성이 나오는 중', 'gate'); return; }
+      st.pre.push(frame);
+      while (st.pre.length * ms > PREROLL_MS) st.pre.shift();
+      st.hot = rms > thr ? st.hot + 1 : 0;
+      if (st.hot >= 2) {                     // 약 40ms 이상 이어진 소리부터 말로 본다
+        st.mode = 'talk'; st.frames = st.pre.slice(); st.pre = [];
+        st.voicedMs = st.hot * ms; st.silentMs = 0; st.totalMs = st.frames.length * ms; st.endAt = performance.now();
+        meterFill.className = 'talk';
+        setMicState('마이크 <b>말하는 중…</b>', 'talk');
+      } else {
+        meterFill.className = '';
+        setMicState('마이크 <b>듣는 중</b> · 한국어로 말하세요');
+      }
+      return;
+    }
+
+    // 말하는 중
+    st.frames.push(frame);
+    st.totalMs += ms;
+    if (rms > thr * 0.7) { st.voicedMs += ms; st.silentMs = 0; st.endAt = performance.now(); }
+    else st.silentMs += ms;
+
+    if (st.silentMs >= SILENCE_MS || st.totalMs >= MAX_UTTER_MS) {
+      const frames = st.frames, voicedMs = st.voicedMs, endAt = st.endAt, silentMs = st.silentMs;
+      st.mode = 'idle'; st.frames = []; st.hot = 0;
+      meterFill.className = '';
+      setMicState('마이크 <b>듣는 중</b> · 한국어로 말하세요');
+      if (voicedMs < MIN_VOICED_MS) return;  // 툭 치는 소리 같은 짧은 잡음은 보내지 않는다
+      // 끝의 침묵은 0.2초만 남기고 잘라서 업로드를 줄인다
+      const dropFrames = Math.max(0, Math.floor((silentMs - TAIL_KEEP_MS) / ms));
+      const keep = frames.slice(0, frames.length - dropFrames);
+      const wav = encodeWav(resample(keep, rate, 16000), 16000);
+      queueSend(wav, endAt);
+    }
+  }
+
+  function resample(frames, from, to) {
+    let len = 0; for (const f of frames) len += f.length;
+    const input = new Float32Array(len);
+    let o = 0; for (const f of frames) { input.set(f, o); o += f.length; }
+    if (from === to) return input;
+    const ratio = from / to, outLen = Math.floor(len / ratio), out = new Float32Array(outLen);
+    for (let i = 0; i < outLen; i++) {
+      const start = Math.floor(i * ratio), end = Math.min(len, Math.floor((i + 1) * ratio));
+      let acc = 0; for (let j = start; j < end; j++) acc += input[j];
+      out[i] = end > start ? acc / (end - start) : input[start] || 0;
+    }
+    return out;
+  }
+
+  function encodeWav(samples, rate) {
+    const buf = new ArrayBuffer(44 + samples.length * 2), v = new DataView(buf);
+    const w = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+    w(0, 'RIFF'); v.setUint32(4, 36 + samples.length * 2, true); w(8, 'WAVE'); w(12, 'fmt ');
+    v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+    v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+    w(36, 'data'); v.setUint32(40, samples.length * 2, true);
+    for (let i = 0; i < samples.length; i++) {
+      const x = Math.max(-1, Math.min(1, samples[i]));
+      v.setInt16(44 + i * 2, x < 0 ? x * 0x8000 : x * 0x7fff, true);
+    }
+    return new Blob([buf], { type: 'audio/wav' });
+  }
+
+  // 문장 순서가 뒤바뀌지 않게 하나씩 차례로 보낸다
+  function queueSend(wav, endAt) {
+    micLast.innerHTML = '받아쓰는 중…';
+    sendChain = sendChain.then(async () => {
+      try {
+        const r = await fetch('/api/stt', { method: 'POST', headers: { 'content-type': 'audio/wav' }, body: wav });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d.error || ('요청 실패 ' + r.status));
+        if (d.skipped) {
+          micLast.innerHTML = '버림: ' + esc(d.reason) + (d.ko ? ' — “' + esc(d.ko) + '”' : '');
+          return;
+        }
+        if (d.overlays) ttsBusy(d.id);
+        micPending.set(d.id, { endAt, sttMs: d.sttMs, translateMs: d.translateMs, ko: d.ko, en: d.en });
+        micLast.innerHTML = '“' + esc(d.ko) + '” → <b>' + esc(d.en) + '</b> · 음성 준비 중…' +
+          (d.overlays ? '' : ' · <span class="slow">OBS 자막 페이지가 연결돼 있지 않습니다</span>');
+      } catch (err) {
+        micLast.innerHTML = '<span class="slow">' + esc(err.message) + '</span>';
+      }
+    });
+  }
+
+  // 말을 끝낸 시점(마지막 소리) → 영어 음성이 실제로 나오기 시작한 시점
+  function micPlayed(id) {
+    const p = micPending.get(id);
+    if (!p) return;
+    micPending.delete(id);
+    const total = performance.now() - p.endAt;
+    const cls = total <= 3000 ? 'ok' : 'slow';
+    micLast.innerHTML = '“' + esc(p.ko) + '” → <b>' + esc(p.en) + '</b>';
+    $('micTime').innerHTML = '마지막 문장: 말 끝 → 음성 시작 <span class="' + cls + '">' + sec(total) + '</span>' +
+      ' (침묵 감지 ' + sec(SILENCE_MS) + ' · 받아쓰기 ' + sec(p.sttMs) + ' · 번역 ' + sec(p.translateMs) + ' · 음성 ' +
+      sec(Math.max(0, total - SILENCE_MS - p.sttMs - p.translateMs)) + ')';
+  }
+
   // 설정
-  const fields = ['voiceId', 'ttsModel', 'claudeModel', 'holdMs'];
+  const fields = ['voiceId', 'ttsModel', 'sttModel', 'claudeModel', 'holdMs'];
   fetch('/api/settings').then((r) => r.json()).then((s) => fields.forEach((f) => { $(f).value = s[f]; }));
   $('saveBtn').addEventListener('click', async () => {
     const body = {};
