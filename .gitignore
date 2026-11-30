@@ -155,3 +155,10 @@ vite.config.ts.timestamp-*
 .nx/cache
 .nx/workspace-data
 .nx/migrate-runs
+
+# stream-ko2en-voice
+.env.*
+!.env.example
+settings.json
+.DS_Store
+Thumbs.db

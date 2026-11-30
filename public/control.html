@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KO→EN 방송 음성 · 조작</title>
+<style>
+  :root {
+    --bg: #101214;
+    --panel: #171a1d;
+    --line: #2a2f35;
+    --text: #e8eaed;
+    --dim: #8b939c;
+    --accent: #3ddc97;
+    --warn: #ffb547;
+    --err: #ff5c5c;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text);
+    font: 15px/1.5 "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif; }
+  main { max-width: 860px; margin: 0 auto; padding: 24px 20px 60px; }
+  header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px;
+    border-bottom: 1px solid var(--line); padding-bottom: 12px; margin-bottom: 20px; }
+  h1 { font-size: 18px; margin: 0; letter-spacing: .02em; }
+  #conn { font-size: 13px; color: var(--dim); }
+  #conn b { color: var(--accent); font-weight: 600; }
+  #conn.off b { color: var(--err); }
+
+  .input-row { display: flex; gap: 8px; }
+  #ko { flex: 1; font: inherit; font-size: 20px; padding: 14px 16px; color: var(--text);
+    background: #0b0d0f; border: 2px solid var(--line); border-radius: 2px; outline: none; }
+  #ko:focus { border-color: var(--accent); }
+  #ko:disabled { opacity: .6; }
+  button { font: inherit; color: var(--text); background: #22272d; border: 1px solid var(--line);
+    border-radius: 2px; padding: 8px 14px; cursor: pointer; }
+  button:hover { border-color: var(--dim); }
+  button.primary { background: var(--accent); color: #062417; border-color: var(--accent); font-weight: 700; }
+  .hint { color: var(--dim); font-size: 13px; margin: 8px 0 0; }
+
+  #status { margin-top: 14px; min-height: 22px; font-size: 14px; color: var(--dim); }
+  #status.err { color: var(--err); }
+  #status .ok { color: var(--accent); font-weight: 600; }
+  #status .slow { color: var(--warn); font-weight: 600; }
+
+  h2 { font-size: 14px; color: var(--dim); font-weight: 600; text-transform: uppercase;
+    letter-spacing: .08em; margin: 32px 0 8px; }
+  #history { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
+  #history li { display: grid; grid-template-columns: 1fr auto; gap: 4px 16px; align-items: center;
+    padding: 12px 4px; border-bottom: 1px solid var(--line); }
+  #history .en { font-size: 17px; font-weight: 600; }
+  #history .ko { color: var(--dim); font-size: 13px; }
+  #history .meta { color: var(--dim); font-size: 12px; }
+  #history button { grid-row: span 2; }
+  #history .empty { color: var(--dim); display: block; }
+
+  details { margin-top: 32px; border-top: 1px solid var(--line); padding-top: 12px; }
+  summary { cursor: pointer; color: var(--dim); font-weight: 600; }
+  .grid { display: grid; grid-template-columns: 160px 1fr; gap: 10px 14px; align-items: center; margin-top: 14px; }
+  .grid label { color: var(--dim); font-size: 13px; }
+  .grid input { font: inherit; padding: 8px 10px; color: var(--text); background: #0b0d0f;
+    border: 1px solid var(--line); border-radius: 2px; }
+  .actions { display: flex; gap: 8px; margin-top: 14px; }
+  code { background: #0b0d0f; padding: 1px 6px; border: 1px solid var(--line); }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>KO → EN 방송 음성</h1>
+    <span id="conn" class="off">OBS 자막 페이지 <b id="ovCount">0</b>개 연결</span>
+  </header>
+
+  <div class="input-row">
+    <input id="ko" type="text" autocomplete="off" autofocus placeholder="한국어로 입력하고 Enter">
+    <button id="sendBtn" class="primary" type="button">읽기</button>
+  </div>
+  <p class="hint">Enter = 번역해서 읽기 · Esc = 화면 자막 지우기 · 자막 주소: <code id="ovUrl"></code></p>
+  <div id="status"></div>
+
+  <h2>최근 기록 (10개)</h2>
+  <ul id="history"><li><span class="empty">아직 기록이 없습니다.</span></li></ul>
+
+  <details>
+    <summary>설정</summary>
+    <div class="grid">
+      <label for="voiceId">ElevenLabs 목소리 ID</label>
+      <input id="voiceId" type="text" spellcheck="false">
+      <label for="ttsModel">음성 모델</label>
+      <input id="ttsModel" type="text" spellcheck="false">
+      <label for="claudeModel">번역 모델 (Claude)</label>
+      <input id="claudeModel" type="text" spellcheck="false">
+      <label for="holdMs">음성 끝난 뒤 자막 유지 (ms)</label>
+      <input id="holdMs" type="number" min="0" max="30000" step="100">
+    </div>
+    <div class="actions">
+      <button id="saveBtn" type="button">설정 저장</button>
+      <span id="saveMsg" class="hint"></span>
+    </div>
+  </details>
+</main>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const ko = $('ko'), sendBtn = $('sendBtn'), statusEl = $('status');
+  $('ovUrl').textContent = location.origin + '/overlay';
+
+  let busy = false;
+  let pending = null; // { id, sentAt }
+
+  function setStatus(html, isErr) {
+    statusEl.className = isErr ? 'err' : '';
+    statusEl.innerHTML = html;
+  }
+  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const sec = (ms) => (ms / 1000).toFixed(2) + '초';
+
+  async function post(url, body) {
+    const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body || {}) });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.error || ('요청 실패 ' + r.status));
+    return data;
+  }
+
+  async function send() {
+    const text = ko.value.trim();
+    if (!text || busy) return;
+    busy = true; ko.disabled = true; sendBtn.disabled = true;
+    const sentAt = performance.now();
+    setStatus('번역 중…');
+    try {
+      const data = await post('/api/say', { text });
+      ko.value = '';
+      pending = { id: data.id, sentAt };
+      const warn = data.overlays ? '' : ' · <span class="slow">OBS 자막 페이지가 연결돼 있지 않아 소리가 나지 않습니다</span>';
+      setStatus('번역 ' + sec(data.translateMs) + ' · 음성 준비 중… <b>' + esc(data.en) + '</b>' + warn);
+    } catch (e) {
+      setStatus(esc(e.message), true);
+    } finally {
+      busy = false; ko.disabled = false; sendBtn.disabled = false; ko.focus();
+    }
+  }
+
+  // 한글 조합 중 Enter(isComposing)는 무시해야 마지막 글자가 두 번 들어가지 않는다
+  ko.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); send(); }
+    if (e.key === 'Escape') post('/api/clear').catch(() => {});
+  });
+  sendBtn.addEventListener('click', send);
+
+  function renderHistory(list) {
+    const ul = $('history');
+    if (!list.length) { ul.innerHTML = '<li><span class="empty">아직 기록이 없습니다.</span></li>'; return; }
+    ul.innerHTML = list.map((h) =>
+      '<li><div class="en">' + esc(h.en) + '</div>' +
+      '<button type="button" data-id="' + esc(h.id) + '">다시 읽기</button>' +
+      '<div class="ko">' + esc(h.ko) + ' <span class="meta">· ' + new Date(h.createdAt).toLocaleTimeString() + '</span></div></li>'
+    ).join('');
+  }
+  $('history').addEventListener('click', async (e) => {
+    const btn = e.target.closest('button[data-id]');
+    if (!btn) return;
+    try {
+      const r = await post('/api/replay', { id: btn.dataset.id });
+      setStatus(r.overlays ? '다시 읽는 중…' : '<span class="slow">OBS 자막 페이지가 연결돼 있지 않습니다</span>');
+    } catch (err) { setStatus(esc(err.message), true); }
+    ko.focus();
+  });
+
+  // 실시간 이벤트
+  const es = new EventSource('/events?role=control');
+  es.addEventListener('history', (e) => renderHistory(JSON.parse(e.data)));
+  es.addEventListener('status', (e) => {
+    const s = JSON.parse(e.data);
+    $('ovCount').textContent = s.overlays;
+    $('conn').className = s.overlays ? '' : 'off';
+    if (s.missingKeys && s.missingKeys.length) setStatus('.env에 ' + esc(s.missingKeys.join(', ')) + ' 값이 없습니다. README를 확인하세요.', true);
+  });
+  es.addEventListener('played', (e) => {
+    const d = JSON.parse(e.data);
+    if (pending && d.id === pending.id) {
+      const total = performance.now() - pending.sentAt;
+      const cls = total <= 3000 ? 'ok' : 'slow';
+      setStatus(statusEl.innerHTML.replace('음성 준비 중…', '') + ' · 입력→음성 시작 <span class="' + cls + '">' + sec(total) + '</span>');
+      pending = null;
+    }
+  });
+  es.addEventListener('error', (e) => {
+    if (e.data) setStatus(esc(JSON.parse(e.data).message), true);
+  });
+  es.onerror = () => { $('conn').className = 'off'; };
+
+  // 설정
+  const fields = ['voiceId', 'ttsModel', 'claudeModel', 'holdMs'];
+  fetch('/api/settings').then((r) => r.json()).then((s) => fields.forEach((f) => { $(f).value = s[f]; }));
+  $('saveBtn').addEventListener('click', async () => {
+    const body = {};
+    fields.forEach((f) => { body[f] = $(f).value; });
+    try {
+      const s = await post('/api/settings', body);
+      fields.forEach((f) => { $(f).value = s[f]; });
+      $('saveMsg').textContent = '저장했습니다. 다음 문장부터 적용됩니다.';
+    } catch (err) { $('saveMsg').textContent = err.message; }
+  });
+})();
+</script>
+</body>
+</html>

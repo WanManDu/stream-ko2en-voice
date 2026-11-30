@@ -1,0 +1,12 @@
+{
+  "name": "stream-ko2en-voice",
+  "version": "1.0.0",
+  "description": "한국어 입력 → 구어체 영어 번역(Claude) → ElevenLabs 음성 + OBS 자막",
+  "main": "server.js",
+  "private": true,
+  "license": "MIT",
+  "engines": { "node": ">=18" },
+  "scripts": {
+    "start": "node server.js"
+  }
+}
