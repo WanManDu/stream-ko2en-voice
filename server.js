@@ -109,7 +109,6 @@ async function translate(ko) {
     body: JSON.stringify({
       model: settings.claudeModel,
       max_tokens: 200,
-      temperature: 0.4,
       system: SYSTEM_PROMPT,
       messages,
     }),
